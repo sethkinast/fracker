@@ -5010,7 +5010,7 @@ mod tests {
     /// codes actually exist).
     fn real_relic_universe() -> Universe {
         let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        crate::capture::load_universe(&base.join("data"))
+        crate::capture::load_universe(&base.join("data"), &base.join("data/no-runtime-cache"))
             .expect("load universe")
             .relics
     }
@@ -5778,7 +5778,7 @@ mod tests {
     /// end, not one screen's scoping.
     fn seed_universe() -> Option<(Universe, HashSet<String>, HashSet<String>)> {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        crate::capture::load_universe(&base.join("data"))
+        crate::capture::load_universe(&base.join("data"), &base.join("data/no-runtime-cache"))
             .ok()
             .map(|set| (set.combined, set.relic_names, set.arcane_names))
     }
@@ -6500,7 +6500,7 @@ mod tests {
             eprintln!("{legend}");
             return;
         }
-        let data = match crate::capture::CaptureData::load(&base.join("data")) {
+        let data = match crate::capture::CaptureData::load(&base.join("data"), &base.join("data/no-runtime-cache")) {
             Ok(d) => d,
             Err(e) => {
                 eprintln!("skip §2 sequence: {e}{legend}");
@@ -6597,7 +6597,7 @@ mod tests {
     /// radii and classes under test are the production ones.
     fn parts_universe() -> Universe {
         let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        crate::capture::load_universe(&base.join("data"))
+        crate::capture::load_universe(&base.join("data"), &base.join("data/no-runtime-cache"))
             .expect("load universe")
             .parts
     }

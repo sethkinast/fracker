@@ -223,7 +223,7 @@ fn ab_admission_rates_over_the_fixture_corpus() {
         eprintln!("AB skip: no tesseract in this environment");
         return;
     };
-    let universes = load_universe(&root().join("data")).expect("load universe");
+    let universes = load_universe(&root().join("data"), &root().join("data/no-runtime-cache")).expect("load universe");
     let relics = &universes.relics;
     let parts = &universes.parts;
 

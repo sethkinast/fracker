@@ -72,7 +72,7 @@ fn main() {
         budget
     );
 
-    let data = CaptureData::load(&data_dir).expect("load capture data");
+    let data = CaptureData::load(&data_dir, &data_dir.join("no-runtime-cache")).expect("load capture data");
     let mut ctx = data.context();
     ctx.radius_decoder = decoder;
     ctx.radius_strip = strip;
@@ -245,7 +245,7 @@ fn session_main(
         }
     );
 
-    let data = CaptureData::load(data_dir).expect("load capture data");
+    let data = CaptureData::load(data_dir, &data_dir.join("no-runtime-cache")).expect("load capture data");
     let mut ctx = data.context();
     // Pass 34 A/B overrides (the production defaults come from
     // CaptureData::context): --line-reader off reproduces the

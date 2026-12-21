@@ -852,9 +852,14 @@ async fn reward_grab(
         }
     }
     let data_dir = opts.report.data_dir.clone();
+    let cache_dir = opts.report.cache_dir.clone();
     let stock_path = opts.report.stock_path.clone();
     let detected = tokio::task::spawn_blocking(move || -> Result<reward::BurstVerdict, String> {
-        let data = CaptureData::load(&data_dir).map_err(|e| format!("capture data load: {e}"))?;
+        // Loaded fresh per burst, so the universe already prefers
+        // the current runtime cache copies (sixty-fourth pass).
+        let mut data = CaptureData::load(&data_dir, &cache_dir)
+            .map_err(|e| format!("capture data load: {e}"))?;
+        data.refresh_universe_if_stale();
         let layout = data
             .layouts
             .get("relic")
@@ -1198,13 +1203,18 @@ async fn pack_watch(
     // relic layout drives the engine probe exactly as the
     // reward burst's does, and the caption universe is the
     // capture pipeline's scoped relic set.
-    let data = match CaptureData::load(&opts.report.data_dir) {
+    let mut data = match CaptureData::load(&opts.report.data_dir, &opts.report.cache_dir) {
         Ok(d) => d,
         Err(e) => {
             log.record("pack", &format!("disarmed: capture data load failed: {e}"));
             return;
         }
     };
+    // Episode-start stamp check (sixty-fourth pass): a cache
+    // refresh since load rebuilds the caption universe.
+    if data.refresh_universe_if_stale() {
+        log.record("pack", "universe rebuilt from refreshed runtime cache");
+    }
     let Some(layout) = data.layouts.get("relic").cloned() else {
         log.record("pack", "disarmed: no relic layout");
         return;
@@ -1517,10 +1527,12 @@ async fn start_capture(
     let stop = Arc::new(AtomicBool::new(false));
     let stop_thread = stop.clone();
     let data_dir = opts.report.data_dir.clone();
+    let cache_dir = opts.report.cache_dir.clone();
     let worker_log = log.clone();
     let join = std::thread::spawn(move || {
         capture_worker(
             data_dir,
+            cache_dir,
             negotiated,
             stop_thread,
             tx,
@@ -1541,6 +1553,7 @@ async fn start_capture(
 /// the loop as a visible [`CaptureEvent::Failed`] naming its stage.
 fn capture_worker(
     data_dir: PathBuf,
+    cache_dir: PathBuf,
     negotiated: screencast::Negotiated,
     stop: Arc<AtomicBool>,
     tx: std::sync::mpsc::Sender<CaptureEvent>,
@@ -1548,12 +1561,16 @@ fn capture_worker(
     tap: Arc<reward::FrameTap>,
     pack_tap: Arc<reward::FrameTap>,
 ) {
-    let data = match CaptureData::load(&data_dir) {
+    let mut data = match CaptureData::load(&data_dir, &cache_dir) {
         Ok(d) => d,
         Err(e) => {
             return send_failed(&tx, "connecting", format!("capture data: {e}"));
         }
     };
+    // Episode-start stamp check (sixty-fourth pass).
+    if data.refresh_universe_if_stale() {
+        log.record("connecting", "universe rebuilt from refreshed runtime cache");
+    }
     let Some(layout) = data.layouts.get("relic").cloned() else {
         return send_failed(
             &tx,

@@ -45,7 +45,7 @@ fn main() {
                 .unwrap_or_else(|e| panic!("decode frame {n}: {e}"))
         })
         .collect();
-    let data = CaptureData::load(Path::new(&data_dir)).expect("capture data");
+    let data = CaptureData::load(Path::new(&data_dir), &Path::new(&data_dir).join("no-runtime-cache")).expect("capture data");
     let ctx = data.context();
     let layout = ctx.layouts.get("parts").expect("parts layout").clone();
     let engine = TesseractCliEngine::probe(layout.clone()).expect("tesseract");

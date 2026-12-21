@@ -59,7 +59,7 @@ fn main() {
     let frames_dir = PathBuf::from(arg(&args, "--frames").expect("--frames <dir>"));
     let data_dir = PathBuf::from(arg(&args, "--data").expect("--data <dir>"));
 
-    let data = CaptureData::load(&data_dir).expect("load capture data");
+    let data = CaptureData::load(&data_dir, &data_dir.join("no-runtime-cache")).expect("load capture data");
     let ctx = data.context();
     let layout = ctx.layouts.get("parts").expect("parts layout").clone();
     let engine = TesseractCliEngine::probe(layout.clone()).expect("tesseract engine");

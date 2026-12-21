@@ -1904,7 +1904,7 @@ mod tests {
     /// 3 edits away in the frame-name token).
     fn real_parts_universe() -> Universe {
         let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        crate::capture::load_universe(&base.join("data"))
+        crate::capture::load_universe(&base.join("data"), &base.join("data/no-runtime-cache"))
             .expect("load universe")
             .parts
     }
