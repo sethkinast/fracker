@@ -78,7 +78,9 @@ pub enum Trigger {
     /// The tray's manual Regenerate verb.
     Manual,
     /// Seth's relic reward was granted (pass 39; rekeyed pass 49 to
-    /// the `VoidProjections: <his id> gets reward` line). Carries the
+    /// the gets-reward line, reworded by DE to `VoidProjections:
+    /// local player gets reward` and rekeyed again sixty-fourth
+    /// pass). Carries the
     /// roll's uniqueName path for the arm log line. NOT a report
     /// trigger: it arms the reward burst grab.
     RewardScreen(String),
