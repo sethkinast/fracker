@@ -6609,7 +6609,9 @@ mod tests {
             .radius_class("Mag Prime Neuroptics Blueprint")
             .expect("class exists");
         assert_eq!(class.suffix().join(" "), "prime neuroptics blueprint");
-        assert_eq!(class.members().count(), 51);
+        // 52 since the sixty-fourth pass seed refresh (Kullervo
+        // Prime Neuroptics Blueprint joined the roster).
+        assert_eq!(class.members().count(), 52);
         let get = |name: &str| {
             class
                 .members()
