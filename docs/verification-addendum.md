@@ -3428,3 +3428,49 @@ it refines the brief where they disagree. For the next worker pass.
     docs/sixty-third-pass.md. Live verification owed:
     Seth installs the new bundle, the 26.08 runtime
     resolves from Flathub, and Fracker starts.
+130. **Sixty-fourth pass: OCR universe from the runtime
+    cache + reward trigger reword (v0.5.59).** Two live
+    failures from one game update. (1) Universe: the
+    planner's weekly Xuerian fetch maintained runtime
+    cache copies of relictables/wishlist, but the OCR
+    admission universes were built from the seed copies
+    shipped in the flatpak, so post-seed relics/parts
+    could never be recognized (Seth opened new relics
+    2026-12-21, none credited; seed was 40 relics and
+    Kullervo/Rauta/Vitrica Prime behind upstream).
+    `load_universe(data_dir, cache_dir)` now prefers the
+    cache copies for both files, with total fail-soft
+    fallback to the seed (missing/unreadable/unparseable/
+    empty cache -> seed, never an error, never an empty
+    universe); `CaptureData` stamps the cache copies
+    (mtime+length) and `refresh_universe_if_stale()`
+    rebuilds at capture-episode start (reward burst,
+    pack arm, inventory worker), so a mid-session cache
+    refresh needs no resident restart. Tests/examples
+    pin seed-only via a nonexistent cache dir. Seed
+    copies refreshed to upstream in-pass (801 -> 841
+    relics, +11 parts; bake normalization applied;
+    parent icons for the 3 new gear CDN-verified;
+    radius-class pin 51 -> 52). (2) Trigger: DE
+    reworded the grant line to `VoidProjections: local
+    player gets reward <path>` (confirmed host
+    t=362.585 and client t=786.413 in Seth's log); the
+    old `<account-id> gets reward` form no longer
+    occurs, so bursts never armed. `gets_reward_roll`
+    now matches the local-player form and keeps the id
+    form defensively; exchange traffic (`Sending/Host/
+    Client … reward info …`, both `has reward info for
+    all players now` variants) pinned non-classifying.
+    GATES: 5 new tests (cache-only relic/part admitted,
+    seed fallback, corrupt/empty-cache fallback, stamp
+    rebuild, local-player arm + exchange negatives);
+    suite 540 passed / 0 failed (lib 510, ab_pass61 1
+    with false holds still 0 on the refreshed seed,
+    golden 15, packaging 7, resident 6, tray_quit 1);
+    `cargo build --release --locked --offline` green
+    pre-tag, lock diff = version line only. Details:
+    docs/sixty-fourth-pass.md. Live verification owed:
+    pack with a post-seed relic credits, reward screen
+    naming a new part holds, fissure crack arms on the
+    local-player line (host, client, and solo — solo
+    unproven in samples).

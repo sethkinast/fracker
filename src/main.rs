@@ -277,7 +277,7 @@ fn run_ocr_ingest(args: &Args, dir: &std::path::Path) -> Result<(), String> {
     // with the §2 Capture Inventory flow so the debug path and the
     // tray flow agree. Validation is scoped to the screen being
     // ingested (pass 27): the layout key picks its universe.
-    let universes = capture::load_universe(&tuning::data_dir())?;
+    let universes = capture::load_universe(&tuning::data_dir(), &config::cache_dir())?;
     let universe = universes.for_layout(&layout.key);
     let relic_names = &universes.relic_names;
     let arcane_names = &universes.arcane_names;

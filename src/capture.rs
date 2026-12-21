@@ -253,6 +253,30 @@ fn fuzzy_keyword_present(squashed: &str, keyword: &str) -> bool {
     false
 }
 
+/// Change signal for the runtime-cache copies the OCR universe was
+/// built from (sixty-fourth pass): each cache file's (mtime, length),
+/// `None` when absent/unreadable. Compared at capture-episode start
+/// so a planner cache refresh mid-session rebuilds the universe
+/// before the next capture uses it — no resident restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UniverseStamp {
+    relictables: Option<(std::time::SystemTime, u64)>,
+    wishlist: Option<(std::time::SystemTime, u64)>,
+}
+
+impl UniverseStamp {
+    fn of(cache_dir: &Path) -> Self {
+        fn file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+            let meta = std::fs::metadata(path).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        }
+        Self {
+            relictables: file_stamp(&cache_dir.join("relictables.json")),
+            wishlist: file_stamp(&cache_dir.join("wishlist.json")),
+        }
+    }
+}
+
 /// The static inputs a capture run needs (loaded once from `data/`). Built
 /// by [`CaptureData::load`]; the resident reuses it for every capture.
 pub struct CaptureData {
@@ -264,6 +288,11 @@ pub struct CaptureData {
     /// The directory the data was loaded from (the install tree in
     /// the Flatpak — read-only there, so nothing may write into it).
     pub data_dir: PathBuf,
+    /// The runtime cache dir whose relictables/wishlist copies the
+    /// universe prefers over the bundled seed (sixty-fourth pass).
+    pub cache_dir: PathBuf,
+    /// Stamp of the cache copies `universes` was built from.
+    universe_stamp: UniverseStamp,
     /// Where capture debug dumps (evidence frames) land:
     /// `capture-debug` under the USER data dir (beside stock.json).
     /// This was `data_dir/capture-debug` until addendum #82 — in
@@ -277,10 +306,10 @@ impl CaptureData {
     /// directory. The universe is the same scrubbed set the one-shot
     /// `--ocr-ingest` path builds (roster + relic names + the arcane
     /// universe), so live capture and the debug path agree.
-    pub fn load(data_dir: &Path) -> Result<Self, String> {
+    pub fn load(data_dir: &Path, cache_dir: &Path) -> Result<Self, String> {
         let layouts = Layout::load_file(&data_dir.join("capture/layouts.toml"))?;
         let classifier = ScreenClassifier::load(&data_dir.join("capture/screens.toml"))?;
-        let universes = load_universe(data_dir)?;
+        let universes = load_universe(data_dir, cache_dir)?;
         Ok(Self {
             layouts,
             classifier,
@@ -288,8 +317,33 @@ impl CaptureData {
             arcane_names: universes.arcane_names.clone(),
             universes,
             data_dir: data_dir.to_path_buf(),
+            cache_dir: cache_dir.to_path_buf(),
+            universe_stamp: UniverseStamp::of(cache_dir),
             debug_dir: crate::config::data_dir().join("capture-debug"),
         })
+    }
+
+    /// Rebuild the OCR universe if the runtime cache copies changed
+    /// since it was built (sixty-fourth pass): a planner refresh
+    /// (7-day TTL fetch from Xuerian) during a running session then
+    /// takes effect at the next capture episode without restarting
+    /// the resident. Fail-soft: a rebuild error keeps the current
+    /// universe. Returns whether a rebuild happened.
+    pub fn refresh_universe_if_stale(&mut self) -> bool {
+        let stamp = UniverseStamp::of(&self.cache_dir);
+        if stamp == self.universe_stamp {
+            return false;
+        }
+        match load_universe(&self.data_dir, &self.cache_dir) {
+            Ok(universes) => {
+                self.relic_names = universes.relic_names.clone();
+                self.arcane_names = universes.arcane_names.clone();
+                self.universes = universes;
+                self.universe_stamp = stamp;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// Borrow the per-frame capture context.
@@ -356,11 +410,60 @@ impl UniverseSet {
     }
 }
 
+/// Relic tables for the OCR universe: the runtime cache copy the
+/// planner maintains (7-day TTL fetch from Xuerian, `fetch_static`)
+/// when present and parseable, else the bundled seed. Fail-soft and
+/// total (sixty-fourth pass): a missing, unreadable, unparseable, or
+/// empty cache copy yields the seed — a corrupt cache can never
+/// break capture or empty the universe. Only a broken SEED errors,
+/// exactly as before this pass.
+fn relic_tables_for_universe(
+    data_dir: &Path,
+    cache_dir: &Path,
+) -> Result<crate::model::RelicTables, String> {
+    if let Ok(text) = std::fs::read_to_string(cache_dir.join("relictables.json")) {
+        if let Ok(tables) = crate::model::RelicTables::from_json(&text) {
+            if !tables.relics.is_empty() {
+                return Ok(tables);
+            }
+        }
+    }
+    let rel_text = std::fs::read_to_string(data_dir.join("cache/relictables.json"))
+        .map_err(|e| format!("seed relictables: {e}"))?;
+    crate::model::RelicTables::from_json(&rel_text)
+}
+
+/// Roster for the OCR universe: same cache-preference + seed
+/// fallback discipline as [`relic_tables_for_universe`] — new prime
+/// parts have the identical post-seed gap on the reward-name path.
+fn roster_for_universe(
+    data_dir: &Path,
+    cache_dir: &Path,
+) -> Result<crate::model::Roster, String> {
+    if let Ok(text) = std::fs::read_to_string(cache_dir.join("wishlist.json")) {
+        if let Ok(roster) = crate::model::Roster::from_json(&text) {
+            if !roster.items.is_empty() {
+                return Ok(roster);
+            }
+        }
+    }
+    let wish_text = std::fs::read_to_string(data_dir.join("cache/wishlist.json"))
+        .map_err(|e| format!("seed wishlist: {e}"))?;
+    crate::model::Roster::from_json(&wish_text)
+}
+
 /// Build the OCR item universes exactly as the one-shot `--ocr-ingest`
 /// path does (roster + relic names + the arcane universe, scrubbed). Kept
 /// as a free function so both the live capture and the debug ingest share
 /// one definition — they can never drift.
-pub fn load_universe(data_dir: &Path) -> Result<UniverseSet, String> {
+///
+/// Sixty-fourth pass: the relic/roster inputs prefer the runtime
+/// cache copies in `cache_dir` (the files the planner's weekly
+/// Xuerian fetch maintains) over the seed copies shipped in
+/// `data_dir/cache/`, so relics and prime parts newer than the seed
+/// are OCR-admissible without a release. Fallback to the seed is
+/// total (see [`relic_tables_for_universe`]).
+pub fn load_universe(data_dir: &Path, cache_dir: &Path) -> Result<UniverseSet, String> {
     let scrub_path = data_dir.join("exclusions.toml");
     let scrub = crate::model::UniverseScrub::from_toml(
         &std::fs::read_to_string(&scrub_path)
@@ -371,12 +474,8 @@ pub fn load_universe(data_dir: &Path) -> Result<UniverseSet, String> {
         &std::fs::read_to_string(&arcane_path)
             .map_err(|e| format!("arcanes {}: {e}", arcane_path.display()))?,
     )?;
-    let rel_text = std::fs::read_to_string(data_dir.join("cache/relictables.json"))
-        .map_err(|e| format!("seed relictables: {e}"))?;
-    let wish_text = std::fs::read_to_string(data_dir.join("cache/wishlist.json"))
-        .map_err(|e| format!("seed wishlist: {e}"))?;
-    let relics = crate::model::RelicTables::from_json(&rel_text)?;
-    let roster = crate::model::Roster::from_json(&wish_text)?;
+    let relics = relic_tables_for_universe(data_dir, cache_dir)?;
+    let roster = roster_for_universe(data_dir, cache_dir)?;
 
     // Parts candidates: roster part names plus the BUILT form of
     // every component blueprint (addendum #89) — the Parts screen
@@ -3153,6 +3252,143 @@ mod tests {
         .unwrap()
     }
 
+    // -- Sixty-fourth pass: OCR universe from the runtime cache --
+
+    /// Minimal data/cache fixture: seed knows Lith A1 + Fang Prime
+    /// Handle only; the runtime cache additionally knows Axi K14 +
+    /// Kullervo Prime Neuroptics Blueprint (post-seed content, the
+    /// 2026-12-21 shape). Returns (root, data_dir, cache_dir).
+    fn universe_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "fracker-universe-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let data_dir = root.join("data");
+        let cache_dir = root.join("cache");
+        std::fs::create_dir_all(data_dir.join("cache")).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(data_dir.join("exclusions.toml"), "").unwrap();
+        std::fs::write(
+            data_dir.join("arcanes.toml"),
+            "arcanes = [\"Arcane Aegis\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("cache/relictables.json"),
+            r#"{"relics":{"Lith A1":{"name":"Lith A1","rewards":[],"vaulted":false,"sources":[]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("cache/wishlist.json"),
+            r#"[{"name":"Fang Prime","vaulted":true,"parts":[{"name":"Fang Prime Handle"}],"type":"melee"}]"#,
+        )
+        .unwrap();
+        (root, data_dir, cache_dir)
+    }
+
+    fn write_cache_copies(cache_dir: &Path) {
+        std::fs::write(
+            cache_dir.join("relictables.json"),
+            r#"{"relics":{"Lith A1":{"name":"Lith A1","rewards":[],"vaulted":false,"sources":[]},"Axi K14":{"name":"Axi K14","rewards":[],"vaulted":false,"sources":[]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cache_dir.join("wishlist.json"),
+            r#"[{"name":"Fang Prime","vaulted":true,"parts":[{"name":"Fang Prime Handle"}],"type":"melee"},{"name":"Kullervo Prime","vaulted":false,"parts":[{"name":"Kullervo Prime Neuroptics Blueprint"}],"type":"warframe"}]"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn universe_prefers_runtime_cache_copies() {
+        let (root, data_dir, cache_dir) = universe_fixture("cache");
+        write_cache_copies(&cache_dir);
+        let set = load_universe(&data_dir, &cache_dir).expect("universe loads");
+        // Cache-only relic is in the admission universe + routing set.
+        assert!(set.relics.names().iter().any(|n| n == "Axi K14"));
+        assert!(set.relic_names.contains("Axi K14"));
+        // Cache-only part likewise (reward-name path).
+        assert!(
+            set.parts
+                .names()
+                .iter()
+                .any(|n| n == "Kullervo Prime Neuroptics Blueprint")
+        );
+        // Seed content still present via the cache copies.
+        assert!(set.relics.names().iter().any(|n| n == "Lith A1"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn universe_falls_back_to_seed_without_cache() {
+        let (root, data_dir, cache_dir) = universe_fixture("seed");
+        // Empty cache dir, then a cache dir that does not exist.
+        for cache in [cache_dir.as_path(), root.join("nope").as_path()] {
+            let set = load_universe(&data_dir, cache).expect("seed universe loads");
+            assert!(set.relics.names().iter().any(|n| n == "Lith A1"));
+            assert!(!set.relics.names().iter().any(|n| n == "Axi K14"));
+            assert!(set.parts.names().iter().any(|n| n == "Fang Prime Handle"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn universe_corrupt_cache_falls_back_to_seed() {
+        let (root, data_dir, cache_dir) = universe_fixture("corrupt");
+        // Unparseable cache copies.
+        std::fs::write(cache_dir.join("relictables.json"), "{not json").unwrap();
+        std::fs::write(cache_dir.join("wishlist.json"), "[{\"name\":").unwrap();
+        let set = load_universe(&data_dir, &cache_dir).expect("seed fallback loads");
+        assert!(set.relics.names().iter().any(|n| n == "Lith A1"));
+        assert!(set.parts.names().iter().any(|n| n == "Fang Prime Handle"));
+        // Parseable but empty cache copies must not empty the universe.
+        std::fs::write(cache_dir.join("relictables.json"), r#"{"relics":{}}"#).unwrap();
+        std::fs::write(cache_dir.join("wishlist.json"), "[]").unwrap();
+        let set = load_universe(&data_dir, &cache_dir).expect("seed fallback loads");
+        assert!(set.relics.names().iter().any(|n| n == "Lith A1"));
+        assert!(set.parts.names().iter().any(|n| n == "Fang Prime Handle"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn universe_rebuilds_when_cache_changes_mid_session() {
+        let (root, data_dir, cache_dir) = universe_fixture("refresh");
+        let universes = load_universe(&data_dir, &cache_dir).expect("seed universe");
+        let mut data = CaptureData {
+            layouts: HashMap::new(),
+            classifier: classifier(),
+            relic_names: universes.relic_names.clone(),
+            arcane_names: universes.arcane_names.clone(),
+            universes,
+            data_dir: data_dir.clone(),
+            cache_dir: cache_dir.clone(),
+            universe_stamp: UniverseStamp::of(&cache_dir),
+            debug_dir: root.join("debug"),
+        };
+        assert!(!data.universes.relics.names().iter().any(|n| n == "Axi K14"));
+        // No change yet: no rebuild.
+        assert!(!data.refresh_universe_if_stale());
+        // Planner refresh lands cache copies: next episode rebuilds.
+        write_cache_copies(&cache_dir);
+        assert!(data.refresh_universe_if_stale());
+        assert!(data.universes.relics.names().iter().any(|n| n == "Axi K14"));
+        assert!(data.relic_names.contains("Axi K14"));
+        assert!(
+            data.universes
+                .parts
+                .names()
+                .iter()
+                .any(|n| n == "Kullervo Prime Neuroptics Blueprint")
+        );
+        // Stamp now current: no further rebuild.
+        assert!(!data.refresh_universe_if_stale());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn screens_toml_loads_and_scores_the_measured_headers() {
         // The exact header text measured from Seth's three screens.
@@ -3776,7 +4012,7 @@ mod tests {
             eprintln!("skip refinement corpus: absent");
             return;
         }
-        let data = CaptureData::load(&root.join("data")).expect("capture data loads");
+        let data = CaptureData::load(&root.join("data"), &root.join("data/no-runtime-cache")).expect("capture data loads");
         let ctx = data.context();
         let layout = ctx.layouts.get("relic").expect("relic layout").clone();
         let Some(engine) = crate::ocr::TesseractCliEngine::probe(layout.clone()) else {

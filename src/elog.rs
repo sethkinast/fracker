@@ -112,12 +112,15 @@ pub enum Event {
     MissionInfoSeen,
     /// Message contains `Game successfully connected to:`.
     LevelConnected,
-    /// `VoidProjections: <account-id> gets reward <uniqueName>` for
-    /// SETH's account id only (pass 49 rekey). Carries the reward's
+    /// `VoidProjections: local player gets reward <uniqueName>`
+    /// (sixty-fourth pass rekey: DE's update reworded the grant
+    /// line; the pass-49 form `VoidProjections: <account-id> gets
+    /// reward <uniqueName>` for Seth's account id only no longer
+    /// occurs but still matches, defensively). Carries the reward's
     /// uniqueName path (his own relic's ROLL — never his pick, which
     /// the log cannot see). Classified only by
     /// [`classify_with_account`]: the context-free [`classify`] never
-    /// produces this variant, because the id is the whole signal.
+    /// produces this variant.
     /// The `ProjectionRewardChoice.lua` lines are NOT classified:
     /// `Relic rewards initialized` also fires when an endless
     /// mission's relic-selection flow closes with no reward screen
@@ -150,26 +153,39 @@ pub fn classify(line: &LogLine) -> Option<Event> {
 
 /// Classification with Seth's account id wired in (pass 49): the
 /// only route that can produce [`Event::RelicReward`], which keys
-/// on `VoidProjections: <account-id> gets reward …`. The id comes
-/// from the caller (the resident passes
-/// `report::PROFILE_ACCOUNT_ID` — the same source the profile
-/// fetch uses, never a second copy).
+/// on the gets-reward grant line (sixty-fourth pass:
+/// `VoidProjections: local player gets reward …`, with the
+/// pass-49 `<account-id>` form kept). The id comes from the
+/// caller (the resident passes `report::PROFILE_ACCOUNT_ID` —
+/// the same source the profile fetch uses, never a second copy).
 pub fn classify_with_account(line: &LogLine, account_id: &str) -> Option<Event> {
     classify_inner(line, account_id)
 }
 
-/// Parse `VoidProjections: <account-id> gets reward <path>` —
-/// Some(path) only when the id is exactly Seth's. Another player's
-/// id (or the `Host/Client got reward info from` traffic) never
-/// matches: the full id plus the literal ` gets reward ` must
-/// follow the prefix, so even an id that prefixes his cannot.
+/// Parse the gets-reward grant line — Some(path) for exactly two
+/// shapes: `VoidProjections: local player gets reward <path>`
+/// (current game builds, sixty-fourth pass; confirmed host and
+/// client in Seth's log 2026-12-21) and the pass-49 form
+/// `VoidProjections: <account-id> gets reward <path>` with the id
+/// exactly Seth's (kept defensively against a DE revert — a line
+/// that no longer occurs cannot false-fire). Another player's id
+/// and the reward-info exchange traffic (`Sending reward info
+/// from …`, `Host/Client got reward info from …`, `Host sending
+/// reward info for …`, `… has reward info for all players now`)
+/// never match: the literal subject plus ` gets reward ` must
+/// follow the prefix.
 fn gets_reward_roll(msg: &str, account_id: &str) -> Option<String> {
     if account_id.is_empty() {
         return None;
     }
     let rest = msg.strip_prefix("VoidProjections: ")?;
-    let rest = rest.strip_prefix(account_id)?;
-    let path = rest.strip_prefix(" gets reward ")?.trim();
+    let path = match rest.strip_prefix("local player gets reward ") {
+        Some(path) => path.trim(),
+        None => rest
+            .strip_prefix(account_id)?
+            .strip_prefix(" gets reward ")?
+            .trim(),
+    };
     if path.is_empty() {
         None
     } else {
@@ -905,6 +921,58 @@ mod tests {
             classify_with_account(&client, "5420fba23846322173707618"),
             Some(Event::RelicReward { .. })
         ));
+    }
+
+    #[test]
+    fn local_player_gets_reward_arms_and_exchange_traffic_does_not() {
+        // Sixty-fourth pass rekey: DE reworded the grant line to
+        // `local player gets reward`. Samples from Seth's log
+        // 2026-12-21: host crack t=362.585 (Fulmin Prime
+        // Blueprint roll), client crack t=786.413 (Forma
+        // Blueprint roll). The roll path is diagnostic-only.
+        let id = "5420fba23846322173707618";
+        let host = real(
+            "Sys",
+            "VoidProjections: local player gets reward /Lotus/StoreItems/Types/Recipes/Weapons/FulminPrimeBlueprint",
+        );
+        assert_eq!(
+            classify_with_account(&host, id),
+            Some(Event::RelicReward {
+                roll: "/Lotus/StoreItems/Types/Recipes/Weapons/FulminPrimeBlueprint".to_owned()
+            })
+        );
+        let client = real(
+            "Sys",
+            "VoidProjections: local player gets reward /Lotus/StoreItems/Types/Recipes/Components/FormaBlueprint",
+        );
+        assert!(matches!(
+            classify_with_account(&client, id),
+            Some(Event::RelicReward { .. })
+        ));
+        // Invariant kept: context-free classify never arms.
+        assert_eq!(classify(&host), None);
+        // The reward-info exchange traffic never classifies, in
+        // every observed shape (his id and a squadmate's alike).
+        for msg in [
+            format!("VoidProjections: Sending reward info from {id} to host!"),
+            "VoidProjections: Sending reward info from 65a6fbd660283fc6b30c4ec3 to host!"
+                .to_owned(),
+            format!("VoidProjections: Host got reward info from {id}"),
+            format!("VoidProjections: Client got reward info from {id}"),
+            format!(
+                "VoidProjections: Host sending reward info for {id} to 65a6fbd660283fc6b30c4ec3"
+            ),
+            format!("VoidProjections: {id} has reward info for all players now!"),
+            format!("VoidProjections: {id} has reward info for all players now"),
+            "VoidProjections: Host has reward info for all players now!".to_owned(),
+            "VoidProjections: Host has reward info for all players now".to_owned(),
+        ] {
+            assert_eq!(
+                classify_with_account(&real("Sys", &msg), id),
+                None,
+                "exchange traffic must not arm: {msg}"
+            );
+        }
     }
 
     #[test]
